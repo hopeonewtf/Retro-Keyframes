@@ -202,6 +202,23 @@ impl Studio {
                 self.delete_clips_to_playhead(&ids, side);
             }
             "merge" => self.merge(),
+            "compound-create" => {
+                self.flush_commit();
+                let items = self.selected_ids();
+                if self.selection.iter().any(|id| self.clip(id).is_some_and(|clip| self.lane_locked(clip.lane))) {
+                    self.notify("Unlock selected tracks first.", true);
+                } else if let Some(created) = self.apply_making(Command::CreateCompound { items }) {
+                    self.selection = vec![created];
+                    self.transition_selected = None;
+                    self.request_preview();
+                }
+            }
+            "compound-open" => {
+                if let Some(sequence) = self.clip(id).and_then(|clip| clip.nests()) {
+                    self.selection.clear();
+                    self.apply(Command::SelectTimeline { sequence });
+                }
+            }
             // On the clip that was right-clicked, which becomes the
             // selection, as Enhance's row makes it.
             "fit" | "fill" => {

@@ -168,6 +168,8 @@ pub(crate) struct BuiltTimeline {
     pub(crate) backdrops: HashMap<ClipId, crate::ExportBackdrop>,
     /// The clips whose camera shake is taken out.
     pub(crate) stabilized: HashMap<ClipId, StabilizeJob>,
+    pub(crate) compounds: HashMap<ClipId, Result<CompoundPlan, String>>,
+    pub(crate) compound_cache: CompoundCache,
 }
 
 /// A transition, as the compositor draws it: over `[start, end)`, the
@@ -275,6 +277,7 @@ pub(crate) fn build_timeline(
     let mut backdrops: HashMap<ClipId, crate::ExportBackdrop> = HashMap::new();
     let mut stabilized: HashMap<ClipId, StabilizeJob> = HashMap::new();
     let mut highlight: Option<ClipId> = None;
+    let mut compounds = HashMap::new();
 
     let lanes = visible.iter().map(|clip| clip.track).max().unwrap_or(0) + 1;
     let tracks: Vec<_> = (0..lanes)
@@ -386,6 +389,24 @@ pub(crate) fn build_timeline(
                 };
                 decode_sizes.insert(id, size);
             }
+            if let Some(children) = &clip.compound {
+                let size = decode_sizes.get(&id).copied().unwrap_or((request.width, request.height));
+                // No compound surface exceeds its native canvas. In particular a
+                // tight outer crop cannot allocate a 10x oversized render target.
+                let native = (clip.media_width.unwrap_or(request.width), clip.media_height.unwrap_or(request.height));
+                let cap = (f64::from(native.0) / f64::from(size.0.max(1)))
+                    .min(f64::from(native.1) / f64::from(size.1.max(1))).min(1.0);
+                let size = (((f64::from(size.0) * cap).round() as u32).max(1),
+                            ((f64::from(size.1) * cap).round() as u32).max(1));
+                let sub = children.as_ref().map_err(Clone::clone).map(|children| CompoundPlan {
+                    plan: Box::new(preview_plan(children, size.0, size.1,
+                        rate.fps().numerator(), rate.fps().denominator(),
+                        ColorSpace::Sdr, [0, 0, 0, 0])),
+                    static_images: children.iter().all(|c| c.animation.is_empty()
+                        && c.motion.is_none() && c.masks.is_empty()),
+                });
+                compounds.insert(id, sub);
+            }
             if let Some(job) = steadied {
                 stabilized.insert(id, job);
             }
@@ -433,6 +454,8 @@ pub(crate) fn build_timeline(
         stabilized,
         highlight,
         backdrops,
+        compounds,
+        compound_cache: Default::default(),
     }
 }
 

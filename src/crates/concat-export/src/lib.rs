@@ -30,6 +30,8 @@ pub mod rgba;
 mod speed_curve_tests;
 #[cfg(test)]
 mod test_doc;
+#[cfg(test)]
+mod compound_tests;
 
 use resolve::{
     BuiltTimeline, TransitionSpan, Treatment, animation_of, build_timeline, quantise, quantise_at,
@@ -373,6 +375,9 @@ pub struct ExportClip {
     /// black and for every other clip. See `Timeline::background_of`.
     #[serde(default)]
     pub backdrop: Option<ExportBackdrop>,
+    /// Live, transparent compound content, or a validation error. Not part of the wire format.
+    #[serde(skip)]
+    pub compound: Option<Result<Vec<ExportClip>, String>>,
 }
 
 /// A clip's background, resolved for drawing: the document's
@@ -483,6 +488,7 @@ impl ExportClip {
             highlighted: false,
             reveal_map: None,
             backdrop: None,
+            compound: None,
         }
     }
 }
@@ -1121,6 +1127,7 @@ pub fn render_on(
         )
         .into());
     }
+    validate_compounds(&request.clips, request.color_space)?;
     let output = PathBuf::from(&request.output);
     // An alpha codec's file is only what it says in its own container: a
     // ProRes picture in a file named .mp4 opens nowhere, and a WebM's
@@ -2007,6 +2014,8 @@ fn render_picture(
         stabilized,
         highlight: _,
         backdrops,
+        compounds,
+        compound_cache,
     } = build_timeline(request, rate, visible, transitions);
 
     let mut options = EncodeOptions {
@@ -2161,12 +2170,25 @@ fn render_picture(
             feeds.look_ahead(
                 index,
                 total_frames,
-                |ahead| plan_frame(&timeline, rate.time_of_frame(ahead)),
+                |ahead| {
+                    let mut plan = plan_frame(&timeline, rate.time_of_frame(ahead));
+                    // A nested sequence is not an FFmpeg source.
+                    plan.layers.retain(|layer| !compounds.contains_key(&layer.clip));
+                    plan
+                },
                 paced,
             )?;
 
             let mut layers: Vec<PlannedLayer> = Vec::with_capacity(plan.layers.len());
             for layer in &plan.layers {
+                if let Some(sub) = compounds.get(&layer.clip) {
+                    let frame = compound_frame(&sought, sub, &compound_cache, layer.clip, layer.source_time.as_f64())?;
+                    layers.push(filled(layer, frame,
+                        tracks.get(&layer.clip).copied().unwrap_or(0),
+                        passes_at(&chains, &reveal_maps, &timeline, layer.clip, time),
+                        geometry.get(&layer.clip), shapes_at(&shapes, layer, time, rate), None));
+                    continue;
+                }
                 if !layer.paced {
                     let (decode_width, decode_height) = decode_sizes
                         .get(&layer.clip)
@@ -3477,6 +3499,69 @@ fn frame_request(
         .deep_when_untreated(!plan.built.cutouts.contains_key(&layer.clip))
 }
 
+/// Draw a restricted compound to a transparent source frame. Both preview
+/// and export use exactly this function, and both reject an unsupported child.
+pub(crate) struct CompoundPlan {
+    plan: Box<PreviewPlan>,
+    static_images: bool,
+}
+
+// Only one cached frame per parent plan, even if a 30-minute timeline has
+// thousands of compounds. Cache is invalidated with the immutable plan.
+pub(crate) type CompoundCache = std::sync::Mutex<Option<((ClipId, Option<ClipId>), Arc<Frame>)>>;
+
+fn compound_frame(pool: &concat_media::ReaderPool, sub: &Result<CompoundPlan, String>,
+    cache: &CompoundCache, outer: ClipId, seconds: f64) -> Result<Arc<Frame>, String> {
+    let sub = sub.as_ref().map_err(Clone::clone)?;
+    let plan = &sub.plan;
+    let key = if sub.static_images {
+        let at = plan_frame(&plan.built.timeline, quantise(seconds, plan.rate));
+        // At most one active child, validated by the document. An empty gap
+        // is a real transparent frame, not the previous image held.
+        Some((outer, at.layers.first().map(|layer| layer.clip)))
+    } else { None };
+    if let Some(key) = key {
+        let held = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((was, frame)) = held.as_ref() {
+            if *was == key { return Ok(Arc::clone(frame)); }
+        }
+    }
+    let sources = preview_sources_of(pool, plan, seconds, false, false)?;
+    if CpuCompositor::leaves_out(sources.plan()) {
+        return Err("Compound contains a picture the restricted compositor cannot draw.".into());
+    }
+    let frame = Arc::new(CpuCompositor.render(sources.plan()));
+    if let Some(key) = key {
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::clone(&frame)));
+    }
+    Ok(frame)
+}
+
+/// Check the whole compound graph and read every source before starting an
+/// export. A later IO failure still aborts at the frame, never exports black.
+fn validate_compounds(clips: &[ExportClip], color: ColorSpace) -> Result<(), String> {
+    if !clips.iter().any(|clip| clip.compound.is_some()) { return Ok(()); }
+    let pool = concat_media::ReaderPool::new(16 * 1024 * 1024, 2);
+    let mut checked = std::collections::HashSet::new();
+    for clip in clips {
+        let Some(children) = &clip.compound else { continue; };
+        if color != ColorSpace::Sdr {
+            return Err("Compound v0.1 supports SDR export only.".into());
+        }
+        let children = children.as_ref().map_err(Clone::clone)?;
+        for child in children {
+            if child.kind != ClipKind::Image || child.compound.is_some() || !child.effects.is_empty() {
+                return Err("Unsupported nested compound contents.".into());
+            }
+            if checked.insert(child.path.as_str()) {
+                pool.frame_at(Path::new(&child.path), Rational::ZERO, 32, 32, true, None, None,
+                    child.color_range, false).map_err(|error| format!("Compound source {}: {error}", child.path))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// [`preview_sources`] for one instant of a plan already built. With
 /// `proxy`, a file with a stand-in is read from it. With `nearest` - a
 /// scrub - a picture that would take long to reach is shown by the nearest
@@ -3507,6 +3592,8 @@ pub fn preview_sources_of(
         stabilized,
         highlight,
         backdrops,
+        compounds,
+        compound_cache,
     } = &plan.built;
     let highlight = *highlight;
     let time = quantise(seconds, rate);
@@ -3516,6 +3603,15 @@ pub fn preview_sources_of(
     let mut failures: Vec<String> = Vec::new();
     let mut exact = true;
     for layer in &plan_at.layers {
+        if let Some(sub) = compounds.get(&layer.clip) {
+            // A missing compound is an error, never a silently missing layer.
+            let frame = compound_frame(pool, sub, compound_cache, layer.clip, layer.source_time.as_f64())?;
+            layers.push(filled(layer, frame,
+                tracks.get(&layer.clip).copied().unwrap_or(0),
+                passes_at(chains, reveal_maps, timeline, layer.clip, time),
+                geometry.get(&layer.clip), shapes_at(shapes, layer, time, rate), None));
+            continue;
+        }
         let (decode_width, decode_height) = decode_sizes
             .get(&layer.clip)
             .copied()
@@ -3754,6 +3850,7 @@ pub fn preview_moments(
                 frames: plan_at
                     .layers
                     .iter()
+                    .filter(|layer| !plan.built.compounds.contains_key(&layer.clip))
                     .map(|layer| {
                         let size = decode_sizes
                             .get(&layer.clip)

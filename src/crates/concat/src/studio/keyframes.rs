@@ -2340,12 +2340,16 @@ impl Studio {
                 "",
                 self.merge_blocked().is_none(),
             ),
+            action("compound-create", "Create compound clip (images)".into(), Glyph::Merge, "",
+                self.selection.len() >= 2 && !locked),
+            action("compound-open", "Open compound timeline".into(), Glyph::None, "",
+                clip.nests().is_some()),
             action(
                 "freeze",
                 t("studio.freezeFrame"),
                 Glyph::Frame,
                 &keymap::label(&self.prefs, "freeze"),
-                straddled && !locked && matches!(kind, Kind::Video | Kind::Image),
+                straddled && !locked && clip.nests().is_none() && matches!(kind, Kind::Video | Kind::Image),
             ),
             // The picture restored and enlarged by the model: the row opens
             // the clip's Enhance in the inspector, whose switch runs it.
@@ -2354,7 +2358,7 @@ impl Studio {
                 t("common.enhance"),
                 Glyph::Sparkle,
                 "",
-                !locked && matches!(kind, Kind::Video | Kind::Image),
+                !locked && clip.nests().is_none() && matches!(kind, Kind::Video | Kind::Image),
             ),
             rule(),
         ];

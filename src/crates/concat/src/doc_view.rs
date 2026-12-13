@@ -82,7 +82,8 @@ pub fn kind(doc: &Model, item: &Item) -> Kind {
         Content::Layer => Kind::Layer,
         Content::SoundLayer => Kind::SoundLayer,
         Content::Transition(_) => Kind::Transition,
-        Content::Nest(_) | Content::Unknown { .. } => Kind::Other,
+        Content::Nest(_) => Kind::Image,
+        Content::Unknown { .. } => Kind::Other,
     }
 }
 
@@ -215,7 +216,7 @@ pub fn media_of<'a>(doc: &'a Model, item: &Item) -> Option<&'a Media> {
 pub fn has_sound(doc: &Model, item: &Item) -> bool {
     match &item.content {
         Content::Media(cut) => media(doc, cut.media).is_some_and(|media| media.has_sound),
-        Content::Nest(_) => true,
+        Content::Nest(_) => false,
         _ => false,
     }
 }

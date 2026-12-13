@@ -13,7 +13,7 @@
 //!
 //! Titles and shapes are not flattened here: they are drawn to pictures
 //! by the host and join the list as stills (`concat-host`'s titles).
-//! Nested sequences are not drawn yet.
+//! ZaraCut compounds are drawn as transparent, live image sequences.
 
 use std::path::Path;
 
@@ -109,6 +109,7 @@ fn is_picture(model: &Model, item: &Item) -> bool {
                     .get(cut.media)
                     .is_some_and(|media| media.kind.has_picture() == Some(true))
         }
+        Content::Nest(_) => true,
         _ => false,
     }
 }
@@ -139,7 +140,66 @@ fn clip_of(
     let blank = |kind| ExportClip::blank(kind, start, duration, index);
     match &item.content {
         // Drawn to pictures by the host; not drawn yet.
-        Content::Title(_) | Content::Shape(_) | Content::Nest(_) | Content::Unknown { .. } => None,
+        Content::Title(_) | Content::Shape(_) | Content::Unknown { .. } => None,
+        Content::Nest(nest) => {
+            let children = concat_doc::commands::compound::supported_sequence(model, nest.sequence)
+                .and_then(|()| {
+                    let parent = model.lanes.get(item.lane).and_then(|lane| model.sequences.get(lane.sequence));
+                    let child = model.sequences.get(nest.sequence);
+                    if parent.zip(child).is_none_or(|(parent, child)|
+                        parent.frame.color != concat_doc::model::ColorSpace::Sdr
+                            || parent.background != Background::None
+                            || parent.frame.rate != child.frame.rate) {
+                        return Err("Compound and parent must use the same SDR frame rate and no timeline background setting.".into());
+                    }
+                    if item.picture.background.as_ref().is_some_and(|b| b != &Background::None) {
+                        return Err("Compound backgrounds are not supported; use a separate background clip.".into());
+                    }
+                    if !matches!(&nest.time, TimeMap::Linear { speed, .. } if *speed == concat_doc::model::Speed::NORMAL)
+                        || item.cut_in.is_some() {
+                        return Err("Compound speed changes and transitions are not supported yet.".into());
+                    }
+                    if item.picture.cutout.is_some() || item.picture.stabilize.is_some()
+                        || !item.filters.is_empty() || item.sound.voice.is_some() {
+                        return Err("Cutout, stabilization and audio filters on a compound are not supported yet.".into());
+                    }
+                    Ok(clips(model, nest.sequence, project_dir))
+                });
+            let size = model.sequences.get(nest.sequence).map(|s| &s.frame);
+            let timing = timing_of(&nest.time, item);
+            // Compounds use a synthetic path, intercepted before every decode.
+            Some(ExportClip {
+                path: format!("compound://{}", nest.sequence),
+                source_start: timing.source_start,
+                speed: timing.speed,
+                speed_curve: timing.curve,
+                muted: true,
+                has_audio: Some(false),
+                media_width: size.map(|f| f.width.get()),
+                media_height: size.map(|f| f.height.get()),
+                animation: keys(item),
+                motion: motion(&item.picture.motion),
+                flip_h: item.picture.flip_h,
+                flip_v: item.picture.flip_v,
+                blend: blend_name(&item.picture.blend).to_owned(),
+                crop: item.picture.crop.map(|c| [c.left,c.top,c.right,c.bottom]),
+                effects: links(item, &item.effects),
+                scale: base(item, &item.picture.scale),
+                offset_x: base(item, &item.picture.offset_x),
+                offset_y: base(item, &item.picture.offset_y),
+                rotation: base(item, &item.picture.rotation),
+                stretch_x: base(item, &item.picture.stretch_x),
+                stretch_y: base(item, &item.picture.stretch_y),
+                opacity: base(item, &item.picture.opacity),
+                masks: masks(item),
+                transition: item.cut_in.as_ref().map(|cut_in| TransitionSpec {
+                    kind: cut_in.effect.package.clone(), duration: len(cut_in.len),
+                    params: values(&cut_in.effect),
+                }),
+                compound: Some(children),
+                ..blank(ClipKind::Video)
+            })
+        },
         // A treatment of the pictures beneath: its chain over the stack
         // under its lane for its span, its opacity the strength, its fades
         // the ramps.

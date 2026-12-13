@@ -43,6 +43,7 @@
 
 mod captions;
 mod clips;
+pub mod compound;
 pub mod consolidation;
 mod heard;
 mod look;
@@ -736,6 +737,11 @@ pub enum Command {
         /// The rendered file.
         file: Media,
     },
+    /// A live, transparent nested timeline of selected still images.
+    CreateCompound {
+        /// Selected items, on one lane.
+        items: Vec<ItemId>,
+    },
     /// `removeClips`: clips deleted, with anything tied to them untied
     /// and any transition left over nothing. With `ripple`, each lane
     /// they came off closes up.
@@ -989,6 +995,7 @@ impl Command {
             Command::FreezeFrame { .. } => "Freeze frame",
             Command::MergeClips { .. } => "Merge clips",
             Command::ConsolidateClips { .. } => "Consolidate clips",
+            Command::CreateCompound { .. } => "Create compound clip",
             Command::RemoveClips { .. } => "Delete",
             Command::UpdateClip { .. } => "Edit clip",
             Command::StyleTextRange { .. } | Command::ClearTextStyles { .. } => "Style words",
@@ -1369,6 +1376,7 @@ impl Ed<'_> {
             } => self.freeze(*item, *at, *len, still.as_ref()),
             C::MergeClips { items } => self.merge(items),
             C::ConsolidateClips { items, file } => self.consolidate(items, file),
+            C::CreateCompound { items } => self.create_compound(items),
             C::RemoveClips { items, ripple } => self.remove_clips(items, *ripple),
             C::UpdateClip { item, patch } => self.update_clip(*item, patch),
             C::StyleTextRange {

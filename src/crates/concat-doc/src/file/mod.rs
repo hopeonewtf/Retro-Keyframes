@@ -156,7 +156,7 @@ pub const EDITION: u64 = 1;
 
 /// The features this build has, by the names a record's `needs` gives.
 /// A record that needs any other is not opened.
-pub const FEATURES: &[&str] = &[];
+pub const FEATURES: &[&str] = &["zaracut-compound-v1"];
 
 /// Whose count the held entries are named from: one of their own, made
 /// afresh at each open and never written, since what is held is written
@@ -259,6 +259,10 @@ fn write_sealed(model: &Model, mint: &Mint) -> (String, u64) {
     let obj = &mut rec.obj;
     out.key(obj, MARKER);
     out.int(EDITION);
+    if model.items.iter().any(|(_, item)| item.nests().is_some()) {
+        out.key(obj, "needs");
+        out.list(&["zaracut-compound-v1"], |out, feature| out.string(feature));
+    }
     out.key(obj, "mint");
     put_mint(&mut out, mint);
     out.part(obj, "view", |out| put_view(out, model, &held));

@@ -917,7 +917,14 @@ fn poster_moments(project: &str) -> Result<Vec<(String, f64)>, String> {
     let mut moments = Vec::new();
     for clip in clips {
         let media = &clip;
-        if clip.kind == ClipKind::Image {
+        if let Some(children) = &clip.compound {
+            if let Ok(children) = children {
+                let room = MOST.saturating_sub(moments.len());
+                moments.extend(children.iter().filter(|child| !child.hidden)
+                    .take(room)
+                    .map(|child| (child.path.clone(), 0.0)));
+            }
+        } else if clip.kind == ClipKind::Image {
             moments.push((media.path.clone(), 0.0));
         } else {
             // The source the clip covers, at its speed: the moments are

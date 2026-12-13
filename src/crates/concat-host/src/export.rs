@@ -129,7 +129,16 @@ fn resume_for(
     clips: &[ExportClip],
 ) -> Option<concat_export::parts::Resume> {
     let mut text = concat_doc::file::write(project);
-    let mut paths: Vec<&str> = clips.iter().map(|clip| clip.path.as_str()).collect();
+    let mut paths: Vec<&str> = Vec::new();
+    for clip in clips {
+        if let Some(children) = &clip.compound {
+            text.push_str("\nZaraCut compound renderer v0.1");
+            let children = children.as_ref().ok()?;
+            paths.extend(children.iter().map(|child| child.path.as_str()));
+        } else {
+            paths.push(clip.path.as_str());
+        }
+    }
     paths.sort_unstable();
     paths.dedup();
     for path in paths {

@@ -1064,7 +1064,7 @@ impl Studio {
                 continue;
             }
             picture = true;
-            if sole && (video || kind == Kind::Image) && cuts(clip, at) {
+            if sole && clip.nests().is_none() && (video || kind == Kind::Image) && cuts(clip, at) {
                 freezable = true;
             }
         }

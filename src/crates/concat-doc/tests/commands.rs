@@ -2555,3 +2555,62 @@ fn labels_are_plain_words() {
         "Split clip"
     );
 }
+
+#[test]
+fn compound_preserves_background_and_roundtrips() {
+    let mut h = project();
+    let root = showing(&h);
+    let background = add_media(&mut h, video("background.mp4", 30.0));
+    let bg = clip_at(&mut h, background, 0.0);
+    let a = add_media(&mut h, still("a.png"));
+    let b = add_media(&mut h, still("b.png"));
+    let first = clip_at(&mut h, a, 2.0);
+    let second = clip_at(&mut h, b, 8.0);
+    let before_a = item(&h, first);
+    let before_b = item(&h, second);
+    let before_bg = item(&h, bg);
+    let parent: ItemId = created(&exec(&mut h, Command::CreateCompound { items: vec![second, first] }));
+    let compound = item(&h, parent);
+    let nested = compound.nests().expect("compound sequence");
+    assert_eq!(compound.lane, before_a.lane);
+    assert_eq!(compound.start, before_a.start);
+    assert_eq!(end(&compound), end(&before_b));
+    assert_eq!(item(&h, first).start, Tick::ZERO);
+    assert_eq!(item(&h, second).start, secs(6.0));
+    assert_eq!(item(&h, first).picture, before_a.picture);
+    assert_eq!(item(&h, bg), before_bg);
+    assert_eq!(showing(&h), root);
+    assert!(m(&h).view.tabs.contains(&nested));
+    assert_eq!(m(&h).sequences.get(nested).unwrap().frame.canvas.a, 0);
+    let text = concat_doc::file::write(h.current());
+    assert!(text.contains("zaracut-compound-v1"));
+    let opened = concat_doc::file::read(text.as_bytes()).expect("compound reopens");
+    assert_eq!(opened.document.tables().items.get(parent).unwrap().nests(), Some(nested));
+    assert_eq!(opened.document.tables().items.get(first).unwrap().start, Tick::ZERO);
+    assert_eq!(opened.document.tables().items.get(bg).unwrap().as_ref(), &before_bg);
+}
+
+#[test]
+fn compound_rejects_nonselected_in_span_and_duplicates() {
+    let mut h = project();
+    let a = add_media(&mut h, still("a.png"));
+    let first = clip_at(&mut h, a, 0.0);
+    let _middle = clip_at(&mut h, a, 6.0);
+    let last = clip_at(&mut h, a, 12.0);
+    let before = m(&h).clone();
+    assert!(try_exec(&mut h, Command::CreateCompound { items: vec![first, last] }).is_err());
+    assert!(try_exec(&mut h, Command::CreateCompound { items: vec![first, first] }).is_err());
+    assert_eq!(m(&h), &before);
+}
+
+#[test]
+fn compound_rejects_video() {
+    let mut h = project();
+    let a = add_media(&mut h, still("a.png"));
+    let v = add_media(&mut h, video("v.mp4", 5.0));
+    let first = clip_at(&mut h, a, 0.0);
+    let last = clip_at(&mut h, v, 6.0);
+    let before = m(&h).clone();
+    assert!(try_exec(&mut h, Command::CreateCompound { items: vec![first, last] }).is_err());
+    assert_eq!(m(&h), &before);
+}
